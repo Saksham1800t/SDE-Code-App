@@ -1,7 +1,6 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { execFileSync } from 'child_process';
 import type {
   ExtensionManifest,
   ExtensionScaffoldPublishPayload,
@@ -10,6 +9,11 @@ import type {
 import { createServiceIdentifier } from '../instantiation';
 import { ILogService } from '../log';
 import { resolveServerBaseUrl } from '../../shared/serverConfig';
+import { extractZip, zipDirectory } from './zip';
+
+// An extension id becomes a folder name under the extensions directory, so no "." or ".." (that
+// would delete a parent folder), no separators, and no trailing dot. Matches the server's rule.
+const SAFE_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,98}[A-Za-z0-9_-])?$/;
 
 export interface IExtensionMarketplaceService {
   /** Must be called with a writable directory (userData/extensions in production — host/index.ts does this)
@@ -42,18 +46,16 @@ export class ExtensionMarketplaceService implements IExtensionMarketplaceService
     return dir;
   }
 
-  private zipDirectory(sourceDir: string, zipPath: string): void {
-    if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
-    const zipPathSafe = zipPath.replace(/\\/g, '/');
-    const sourceDirSafe = sourceDir.replace(/\\/g, '/');
-    // execFileSync (argv array, no shell) instead of execSync — the previous quoted-string interpolation let a path with `"`/`` ` ``/`$(...)` inject shell commands.
-    execFileSync('tar', ['--force-local', '-acf', zipPathSafe, '-C', sourceDirSafe, '.']);
-  }
-
-  private extractZip(zipPath: string, targetDir: string): void {
-    const zipPathSafe = zipPath.replace(/\\/g, '/');
-    const targetDirSafe = targetDir.replace(/\\/g, '/');
-    execFileSync('tar', ['--force-local', '-xf', zipPathSafe, '-C', targetDirSafe]);
+  /** Moves a prepared folder into place, putting the previous one back if that fails. */
+  private replaceDirectory(stagedDir: string, targetDir: string, previousDir: string): void {
+    const hadPrevious = fs.existsSync(targetDir);
+    if (hadPrevious) fs.renameSync(targetDir, previousDir);
+    try {
+      fs.renameSync(stagedDir, targetDir);
+    } catch (err) {
+      if (hadPrevious) fs.renameSync(previousDir, targetDir);
+      throw err;
+    }
   }
 
   async scaffoldAndPublish(payload: ExtensionScaffoldPublishPayload): Promise<ExtensionScaffoldPublishResult> {
@@ -131,13 +133,9 @@ export class ExtensionMarketplaceService implements IExtensionMarketplaceService
     fs.mkdirSync(path.join(tempDir, 'dist'), { recursive: true });
     fs.writeFileSync(path.join(tempDir, 'dist/index.js'), script);
 
-    // 4. Zip the folder
-    const zipPath = path.join(extensionsDir, `temp-bundle-${callId}.zip`);
-    this.zipDirectory(tempDir, zipPath);
-
     try {
-      // 5. Upload via multipart form-data to the SDE server
-      const fileBuffer = fs.readFileSync(zipPath);
+      // 4. Zip the folder, then upload it via multipart form-data to the SDE server
+      const fileBuffer = zipDirectory(tempDir);
       const boundary = '----WebKitFormBoundarySDECodeIDE';
 
       // Construct raw multipart request body since native FormData isn't
@@ -175,56 +173,55 @@ export class ExtensionMarketplaceService implements IExtensionMarketplaceService
       return data;
     } finally {
       fs.rmSync(tempDir, { recursive: true, force: true });
-      if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
     }
   }
 
   async downloadAndInstall(downloadUrl: string, extensionId: string, version: string): Promise<ExtensionManifest> {
-    // extensionId/version come from an untrusted marketplace response and get path.join()'d below, which resolves ".." — only the real extension-id charset is allowed through.
-    const SAFE_ID_PATTERN = /^[a-zA-Z0-9._-]+$/;
-    if (!SAFE_ID_PATTERN.test(extensionId) || !SAFE_ID_PATTERN.test(version)) {
+    // extensionId/version come from an untrusted marketplace response and get path.join()'d below.
+    if (!SAFE_NAME.test(extensionId) || !SAFE_NAME.test(version)) {
       throw new Error('Invalid extension id or version.');
     }
 
     const extensionsDir = this.extensionsDir();
-    const tempZipPath = path.join(extensionsDir, `temp-${extensionId}-${version}.zip`);
-    const targetExtractDir = path.join(extensionsDir, extensionId);
-
-    if (fs.existsSync(targetExtractDir)) {
-      fs.rmSync(targetExtractDir, { recursive: true, force: true });
-    }
-    fs.mkdirSync(targetExtractDir, { recursive: true });
+    const targetDir = path.join(extensionsDir, extensionId);
+    // Everything is prepared here and moved into place only once it is known to be good, so a failed
+    // update leaves the installed version alone. Extension discovery only looks one level down, so
+    // it never picks up a half-prepared copy.
+    const workDir = path.join(extensionsDir, '.install', crypto.randomUUID());
+    const stagedDir = path.join(workDir, 'new');
+    const previousDir = path.join(workDir, 'previous');
 
     try {
       const response = await fetch(downloadUrl);
       if (!response.ok) {
         throw new Error(`Failed to download extension package. HTTP Status ${response.status}`);
       }
+      const bundle = Buffer.from(await response.arrayBuffer());
 
-      const arrayBuffer = await response.arrayBuffer();
-      fs.writeFileSync(tempZipPath, Buffer.from(arrayBuffer));
-
+      fs.mkdirSync(stagedDir, { recursive: true });
       try {
-        this.extractZip(tempZipPath, targetExtractDir);
-      } catch (tarErr: any) {
-        throw new Error(`Extraction failed. Ensure tar is available: ${tarErr.message}`);
+        extractZip(bundle, stagedDir);
+      } catch (zipErr: any) {
+        throw new Error(
+          `This extension package could not be unpacked (${zipErr.message}) Ask its publisher to publish it again with the latest version of SDE Code.`,
+        );
       }
 
-      const manifestPath = path.join(targetExtractDir, 'manifest.json');
+      const manifestPath = path.join(stagedDir, 'manifest.json');
       if (!fs.existsSync(manifestPath)) {
         throw new Error('Extension manifest.json is missing from zip bundle.');
       }
+      const manifest: ExtensionManifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
 
-      return JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
+      this.replaceDirectory(stagedDir, targetDir, previousDir);
+      return manifest;
     } catch (err: any) {
-      if (fs.existsSync(targetExtractDir)) {
-        fs.rmSync(targetExtractDir, { recursive: true, force: true });
-      }
       this.logService.error(`Failed to install extension "${extensionId}@${version}":`, err);
       throw err;
     } finally {
-      if (fs.existsSync(tempZipPath)) {
-        fs.unlinkSync(tempZipPath);
+      // If the previous version could not be put back, keep the only copy of it.
+      if (!fs.existsSync(previousDir) || fs.existsSync(targetDir)) {
+        fs.rmSync(workDir, { recursive: true, force: true });
       }
     }
   }

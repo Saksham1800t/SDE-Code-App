@@ -190,6 +190,9 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         return null;
       }
 
+      // Only the server rejecting the refresh token ends the session. A dropped connection, a
+      // server error or a rate limit says nothing about the token, so the user stays signed in
+      // and a later request tries again.
       try {
         const response = await fetch(`${API_BASE}/refresh`, {
           method: 'POST',
@@ -197,9 +200,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
           body: JSON.stringify({ refreshToken })
         });
 
-        if (!response.ok) {
-          throw new Error('Failed to refresh session.');
+        if (response.status === 401 || response.status === 403) {
+          get().logout();
+          return null;
         }
+        if (!response.ok) return null;
 
         const data = await response.json();
         await window.api?.secureStoreSet?.('sde_auth_token', data.token);
@@ -213,7 +218,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
         return data.token;
       } catch (err) {
-        get().logout();
+        console.error('Could not refresh the session:', err);
         return null;
       }
     })();

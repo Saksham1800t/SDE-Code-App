@@ -2,16 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { execSync } from 'child_process';
 import { ExtensionMarketplaceService } from './extensionMarketplaceService';
 import { FakeLogService } from '../log';
+import { extractZip, zipDirectory } from './zip';
 
-// Builds a real zip (via the same real `tar` binary the service itself
-// shells out to) containing whatever files are passed in — real fs, no
-// mocking, matching this codebase's established test convention. The one
-// deliberate exception is `fetch`, stubbed per-test below, since that's a
-// genuine network boundary.
-function buildRealZip(tmpDir: string, files: Record<string, string>): string {
+// Builds a real zip containing whatever files are passed in — real fs, no mocking, matching this
+// codebase's established test convention. The one deliberate exception is `fetch`, stubbed
+// per-test below, since that's a genuine network boundary.
+function buildRealZip(tmpDir: string, files: Record<string, string>): Buffer {
   const sourceDir = path.join(tmpDir, 'zip-source-' + Math.random().toString(36).slice(2));
   fs.mkdirSync(sourceDir, { recursive: true });
   for (const [relPath, content] of Object.entries(files)) {
@@ -19,14 +17,17 @@ function buildRealZip(tmpDir: string, files: Record<string, string>): string {
     fs.mkdirSync(path.dirname(fullPath), { recursive: true });
     fs.writeFileSync(fullPath, content);
   }
-  const zipPath = path.join(tmpDir, 'fixture-' + Math.random().toString(36).slice(2) + '.zip');
-  const zipPathSafe = zipPath.replace(/\\/g, '/');
-  const sourceDirSafe = sourceDir.replace(/\\/g, '/');
-  execSync(`tar --force-local -acf "${zipPathSafe}" -C "${sourceDirSafe}" .`);
-  return zipPath;
+  return zipDirectory(sourceDir);
 }
 
-describe('ExtensionMarketplaceService (real fs, real temp dir, real tar, no mocking except fetch)', () => {
+function stubDownload(bytes: Buffer) {
+  vi.stubGlobal('fetch', vi.fn(async () => ({
+    ok: true,
+    arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+  })));
+}
+
+describe('ExtensionMarketplaceService (real fs, real temp dir, real zips, no mocking except fetch)', () => {
   let tmpDir: string;
   let extensionsDir: string;
   let log: FakeLogService;
@@ -48,13 +49,7 @@ describe('ExtensionMarketplaceService (real fs, real temp dir, real tar, no mock
   describe('downloadAndInstall', () => {
     it('extracts a real zip and returns the real manifest.json', async () => {
       const manifest = { id: 'demo.ext', name: 'Demo', version: '1.0.0', publisher: 'Self', provides: ['snippets'] };
-      const zipPath = buildRealZip(tmpDir, { 'manifest.json': JSON.stringify(manifest) });
-      const zipBuffer = fs.readFileSync(zipPath);
-
-      vi.stubGlobal('fetch', vi.fn(async () => ({
-        ok: true,
-        arrayBuffer: async () => zipBuffer.buffer.slice(zipBuffer.byteOffset, zipBuffer.byteOffset + zipBuffer.byteLength),
-      })));
+      stubDownload(buildRealZip(tmpDir, { 'manifest.json': JSON.stringify(manifest) }));
 
       const result = await service.downloadAndInstall('http://fake/download', 'demo.ext', '1.0.0');
 
@@ -71,14 +66,59 @@ describe('ExtensionMarketplaceService (real fs, real temp dir, real tar, no mock
     });
 
     it('throws when the zip has no manifest.json', async () => {
-      const zipPath = buildRealZip(tmpDir, { 'readme.txt': 'no manifest here' });
-      const zipBuffer = fs.readFileSync(zipPath);
-      vi.stubGlobal('fetch', vi.fn(async () => ({
-        ok: true,
-        arrayBuffer: async () => zipBuffer.buffer.slice(zipBuffer.byteOffset, zipBuffer.byteOffset + zipBuffer.byteLength),
-      })));
+      stubDownload(buildRealZip(tmpDir, { 'readme.txt': 'no manifest here' }));
 
       await expect(service.downloadAndInstall('http://fake/download', 'no-manifest.ext', '1.0.0')).rejects.toThrow(/manifest\.json is missing/);
+    });
+
+    it.each(['..', '.', '../x', 'a/b', 'a\\b', 'trailing.', ''])('refuses the unsafe id "%s" without touching any folder', async (id) => {
+      const bystander = path.join(tmpDir, 'settings.db');
+      fs.writeFileSync(bystander, 'keep me');
+      fs.mkdirSync(path.join(extensionsDir, 'other.ext'), { recursive: true });
+      const fetchSpy = vi.fn();
+      vi.stubGlobal('fetch', fetchSpy);
+
+      await expect(service.downloadAndInstall('http://fake/download', id, '1.0.0')).rejects.toThrow(/Invalid extension id/);
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(fs.existsSync(bystander)).toBe(true);
+      expect(fs.existsSync(path.join(extensionsDir, 'other.ext'))).toBe(true);
+    });
+
+    describe('updating an installed extension', () => {
+      const installed = () => path.join(extensionsDir, 'demo.ext');
+      const manifest = (version: string) => JSON.stringify({ id: 'demo.ext', name: 'Demo', version, publisher: 'Self' });
+
+      beforeEach(async () => {
+        stubDownload(buildRealZip(tmpDir, { 'manifest.json': manifest('1.0.0'), 'old-only.txt': 'v1' }));
+        await service.downloadAndInstall('http://fake/download', 'demo.ext', '1.0.0');
+      });
+
+      it('replaces the whole folder and leaves no working files', async () => {
+        stubDownload(buildRealZip(tmpDir, { 'manifest.json': manifest('2.0.0') }));
+
+        await service.downloadAndInstall('http://fake/download', 'demo.ext', '2.0.0');
+
+        expect(fs.readFileSync(path.join(installed(), 'manifest.json'), 'utf-8')).toBe(manifest('2.0.0'));
+        expect(fs.existsSync(path.join(installed(), 'old-only.txt'))).toBe(false);
+        expect(fs.readdirSync(path.join(extensionsDir, '.install'))).toEqual([]);
+      });
+
+      it.each([
+        ['the download fails', () => vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 404 })))],
+        ['the connection drops', () => vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }))],
+        ['the package is not a zip', () => stubDownload(Buffer.from('not a zip at all'))],
+        ['the package has no manifest', () => stubDownload(buildRealZip(tmpDir, { 'x.txt': 'x' }))],
+        ['the manifest is broken', () => stubDownload(buildRealZip(tmpDir, { 'manifest.json': '{' }))],
+      ])('keeps the installed version when %s', async (_why, breakDownload) => {
+        breakDownload();
+
+        await expect(service.downloadAndInstall('http://fake/download', 'demo.ext', '2.0.0')).rejects.toThrow();
+
+        expect(fs.readFileSync(path.join(installed(), 'manifest.json'), 'utf-8')).toBe(manifest('1.0.0'));
+        expect(fs.existsSync(path.join(installed(), 'old-only.txt'))).toBe(true);
+        expect(fs.readdirSync(path.join(extensionsDir, '.install'))).toEqual([]);
+      });
     });
   });
 
@@ -105,8 +145,7 @@ describe('ExtensionMarketplaceService (real fs, real temp dir, real tar, no mock
       expect(result).toEqual(serverResponse);
       // scaffoldAndPublish cleans up its temp dir/zip in a finally block —
       // confirm no leftover temp-publish dir or zip survives the call.
-      expect(fs.existsSync(path.join(extensionsDir, 'temp-publish'))).toBe(false);
-      expect(fs.existsSync(path.join(extensionsDir, 'temp-bundle.zip'))).toBe(false);
+      expect(fs.readdirSync(extensionsDir)).toEqual([]);
     });
 
     it('publishes a snippets extension, writing contributes.snippets and the real snippet body into the bundle', async () => {
@@ -127,8 +166,16 @@ describe('ExtensionMarketplaceService (real fs, real temp dir, real tar, no mock
       });
 
       expect(capturedBody).not.toBeNull();
-      const bodyText = capturedBody!.toString('latin1');
-      expect(bodyText).toContain('name="bundle"; filename="bundle.zip"');
+      const body = capturedBody as unknown as Buffer;
+      const header = 'name="bundle"; filename="bundle.zip"\r\nContent-Type: application/zip\r\n\r\n';
+      const start = body.indexOf(header) + header.length;
+      expect(start).toBeGreaterThan(header.length);
+      const unpacked = path.join(tmpDir, 'uploaded');
+      extractZip(body.subarray(start, body.lastIndexOf('\r\n--')), unpacked);
+
+      expect(JSON.parse(fs.readFileSync(path.join(unpacked, 'manifest.json'), 'utf-8')).id).toBe('snippets.py');
+      expect(JSON.parse(fs.readFileSync(path.join(unpacked, 'snippets', 'python.json'), 'utf-8'))).toHaveProperty('Print');
+      expect(fs.existsSync(path.join(unpacked, 'dist', 'index.js'))).toBe(true);
     });
 
     it('propagates the server error message and still cleans up on a non-ok response', async () => {
