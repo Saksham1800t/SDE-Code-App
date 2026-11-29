@@ -4,6 +4,9 @@ export type { CommandInfo } from './commandRegistry';
 export { StatusBarRegistry, IStatusBarRegistry } from './statusBarRegistry';
 export type { StatusBarItemInfo } from './statusBarRegistry';
 
+export { InstalledExtensions, IInstalledExtensions } from './installedExtensions';
+export type { InstalledExtension } from './installedExtensions';
+
 export { ThemeRegistry, IThemeRegistry } from './themeRegistry';
 export type { ThemeInfo } from './themeRegistry';
 

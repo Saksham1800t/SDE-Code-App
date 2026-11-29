@@ -2,6 +2,9 @@ import { create } from 'zustand';
 import { useAgentStore } from './agent';
 import { useWorkspaceStore } from './workspace';
 import { useCommandsStore } from './commands';
+// Imported in both directions with theme.ts, which is safe because each only uses the other's store
+// inside functions.
+import { useThemeStore } from './theme';
 
 function currentProjectId(): string {
   return useWorkspaceStore.getState().workspaceName || 'default_proj';
@@ -175,6 +178,8 @@ export const useExtensionsStore = create<ExtensionsState>((set, get) => ({
      if (api && api.setExtensionEnabled) {
        await api.setExtensionEnabled(id, enable, useCommandsStore.getState().activeProfileId);
      }
+     // After the database write: the main process reads it to decide whose themes to offer.
+     await useThemeStore.getState().loadExtensionThemes();
      return { success: true };
    },
  
@@ -184,11 +189,13 @@ export const useExtensionsStore = create<ExtensionsState>((set, get) => ({
        ...ext,
        isEnabled: true
      };
-     set({ extensions: [...list, newExt] });
+     // Replaces an earlier entry when this is an update.
+     set({ extensions: [...list.filter(e => e.id !== newExt.id), newExt] });
      const api = window.api;
      if (api && api.saveExtension) {
        await api.saveExtension(newExt);
      }
+     await useThemeStore.getState().loadExtensionThemes();
    },
  
    uninstallExtension: async (id) => {
@@ -214,6 +221,7 @@ export const useExtensionsStore = create<ExtensionsState>((set, get) => ({
      if (api && api.deleteExtension) {
        await api.deleteExtension(id);
      }
+     await useThemeStore.getState().loadExtensionThemes();
      return { success: true };
    },
 

@@ -41,6 +41,8 @@ import { registerBuiltinPanelTabs } from './panel/registerBuiltinPanelTabs';
 import { useMonaco } from '@monaco-editor/react';
 import { useReferencesStore } from './store/references';
 import { useBulkRenameStore } from './store/bulkRename';
+import { useAuthStore } from './store/auth';
+import { useSyncStore } from './store/sync';
 
 // Module scope, not inside the component — the panel tab registry must be populated before BottomPanel's first render.
 registerBuiltinPanelTabs();
@@ -226,6 +228,9 @@ export const App: React.FC = () => {
     useToolchainStore.getState().loadToolchain();
     useGitHubStore.getState().initialize();
     useUpdaterStore.getState().initialize();
+    // The saved sign-in, restored here so the marketplace and cloud sync have it from the start.
+    useAuthStore.getState().initialize();
+    useSyncStore.getState().initializeSync();
   }, [initializeTheme, loadFeatureFlags, initializeCommands, initializePanelTabs, initializePanelLayout]);
 
   useEffect(() => {

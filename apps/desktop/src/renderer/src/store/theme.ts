@@ -109,7 +109,12 @@ export const useThemeStore = create<ThemeState>((set, get) => ({
             iconMap: typeof v.iconMap === 'object' ? v.iconMap : undefined,
           };
         });
+        const { currentTheme, extensionThemes: previous } = get();
         set({ extensionThemes: themesMap });
+        // Repaint if the theme in use has just appeared, changed or gone (installed, updated, removed).
+        if (currentTheme in themesMap || currentTheme in previous) {
+          applyThemeVariables(currentTheme, getCustomThemes());
+        }
       } catch (e) {
         console.error('Failed to load extension themes:', e);
       }

@@ -111,3 +111,50 @@ describe('useThemeStore', () => {
     expect(setSetting).not.toHaveBeenCalledWith('ide-ai-provider', 'anthropic');
   });
 });
+
+describe('installing and removing a theme extension', () => {
+  beforeEach(() => {
+    useThemeStore.setState(useThemeStore.getInitialState());
+    useExtensionsStore.setState(useExtensionsStore.getInitialState());
+  });
+
+  const published = { id: 'Demo Theme', extensionId: 'theme.demo', variables: { bgPrimary: '#0b0813' } };
+  const extension = { id: 'theme.demo', name: 'Demo', version: '1.0.0', description: '', publisher: 'x', type: 'marketplace' as const, provides: [] };
+
+  /** The main process lists the theme only while the extension has a database row. */
+  function fakeMarketplace() {
+    let saved = false;
+    installFakeDesktopApi({
+      saveExtension: vi.fn(async () => { saved = true; }) as any,
+      deleteExtension: vi.fn(async () => { saved = false; }) as any,
+      getExtensionThemes: vi.fn(async () => (saved ? [published] : [])) as any,
+    });
+  }
+
+  it('lists the theme as soon as it is installed, and drops it when uninstalled', async () => {
+    fakeMarketplace();
+    const setProperty = installFakeDocument();
+
+    await useExtensionsStore.getState().installExtension(extension);
+    expect(Object.keys(getCustomThemes())).toContain('Demo Theme');
+
+    useThemeStore.setState({ currentTheme: 'Demo Theme' });
+    await useExtensionsStore.getState().uninstallExtension('theme.demo');
+
+    expect(Object.keys(getCustomThemes())).not.toContain('Demo Theme');
+    // The theme in use went away, so the colours were repainted with the fallback.
+    expect(setProperty).toHaveBeenCalledWith('--bg-primary', '#0f172a');
+  });
+
+  it('repaints when the theme in use is installed again, and lists an updated extension once', async () => {
+    fakeMarketplace();
+    const setProperty = installFakeDocument();
+    useThemeStore.setState({ currentTheme: 'Demo Theme' });
+
+    await useExtensionsStore.getState().installExtension(extension);
+    await useExtensionsStore.getState().installExtension({ ...extension, version: '1.1.0' });
+
+    expect(setProperty).toHaveBeenCalledWith('--bg-primary', '#0b0813');
+    expect(useExtensionsStore.getState().extensions.filter((e) => e.id === 'theme.demo')).toHaveLength(1);
+  });
+});

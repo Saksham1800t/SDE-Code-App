@@ -77,7 +77,7 @@ export const SettingsPanel: React.FC = () => {
   const [settings, setSettings] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const { openTabs, activeTabPath } = useWorkspaceStore();
-  const { currentTheme, setTheme, localThemes } = useThemeStore();
+  const { currentTheme, setTheme, localThemes, extensionThemes } = useThemeStore();
   const { featureFlags, loadFeatureFlags, toggleFeatureFlag, clearWorkspaceOverride } = useFeatureFlagsStore();
   const {
     fontSize: editorFontSize, setFontSize: setEditorFontSize,
@@ -120,8 +120,8 @@ export const SettingsPanel: React.FC = () => {
   const activeEditorTab = openTabs.find((t) => t.path === activeTabPath);
   const isShortcutsTab = activeEditorTab?.isSettings && activeEditorTab.settingsType === 'shortcuts';
 
-  const { user, isAuthenticated, login, register, logout, deleteAccount, initialize: initAuth } = useAuthStore();
-  const { isSyncEnabled, toggleSyncEnabled, pushSettings, pullSettings, lastSyncedAt, syncing, initializeSync } = useSyncStore();
+  const { user, isAuthenticated, login, register, logout, deleteAccount } = useAuthStore();
+  const { isSyncEnabled, toggleSyncEnabled, pushSettings, pullSettings, lastSyncedAt, syncing } = useSyncStore();
 
   const [usernameInput, setUsernameInput] = useState('');
   const [emailInput, setEmailInput] = useState('');
@@ -155,9 +155,8 @@ export const SettingsPanel: React.FC = () => {
   const customThemes = React.useMemo(() => {
     const themesObj = getCustomThemes();
     return Object.keys(themesObj).map((key) => ({ name: key, label: themesObj[key].label }));
-  }, [extensions, localThemes]);
+  }, [extensions, localThemes, extensionThemes]);
 
-  useEffect(() => { initAuth(); initializeSync(); }, []);
   useEffect(() => { loadConfig(); }, []);
 
   const loadConfig = async () => {

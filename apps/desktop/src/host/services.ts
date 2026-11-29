@@ -1,6 +1,6 @@
 import { ServiceCollection, SyncDescriptor, InstantiationService, ILogService, ConsoleLogService, IGitService, GitService, IFileSystemService, FileSystemService, IDatabaseService, DatabaseService, IAiService, AiService, ISearchService, SearchService, ISnippetsService, SnippetsService, IExtensionMarketplaceService, ExtensionMarketplaceService, IGitHubService, GitHubService, IMcpService, McpService, IImpactAnalysisService, ImpactAnalysisService, ILspService, LspService, IDapService, DapService, IExternalAgentService, ExternalAgentService, INotebookKernelService, NotebookKernelService, type IExtensionToolProvider } from '../platform';
 import type { AITool } from '@sde-code/sdk';
-import { IExtensionHostService, ExtensionHostService, ICommandRegistry, CommandRegistry, IStatusBarRegistry, StatusBarRegistry, IThemeRegistry, ThemeRegistry, ISnippetsRegistry, SnippetsRegistry, IWalkthroughsRegistry, WalkthroughsRegistry, IAiToolRegistry, AIToolRegistry, IAiContextProviderRegistry, AIContextProviderRegistry, ILanguageServerRegistry, LanguageServerRegistry, IDebugAdapterRegistry, DebugAdapterRegistry, ILanguageDefinitionRegistry, LanguageDefinitionRegistry } from '../extension-host';
+import { IExtensionHostService, ExtensionHostService, ICommandRegistry, CommandRegistry, IStatusBarRegistry, StatusBarRegistry, IThemeRegistry, ThemeRegistry, ISnippetsRegistry, SnippetsRegistry, IWalkthroughsRegistry, WalkthroughsRegistry, IAiToolRegistry, AIToolRegistry, IAiContextProviderRegistry, AIContextProviderRegistry, ILanguageServerRegistry, LanguageServerRegistry, IDebugAdapterRegistry, DebugAdapterRegistry, ILanguageDefinitionRegistry, LanguageDefinitionRegistry, IInstalledExtensions, InstalledExtensions } from '../extension-host';
 
 /** The composition root: builds the DI container; `main/services/{indexer,terminal}` aren't yet migrated onto DI, so `ipc.ts` still calls them directly. */
 const services = new ServiceCollection();
@@ -13,6 +13,7 @@ services.set(IAiService, new SyncDescriptor(AiService));
 services.set(IExtensionHostService, new SyncDescriptor(ExtensionHostService));
 services.set(ICommandRegistry, new SyncDescriptor(CommandRegistry));
 services.set(IStatusBarRegistry, new SyncDescriptor(StatusBarRegistry));
+services.set(IInstalledExtensions, new SyncDescriptor(InstalledExtensions));
 services.set(IThemeRegistry, new SyncDescriptor(ThemeRegistry));
 services.set(ISnippetsService, new SyncDescriptor(SnippetsService));
 services.set(ISnippetsRegistry, new SyncDescriptor(SnippetsRegistry));
@@ -41,6 +42,7 @@ export const aiService = instantiationService.getService(IAiService);
 export const extensionHostService = instantiationService.getService(IExtensionHostService);
 export const commandRegistry = instantiationService.getService(ICommandRegistry);
 export const statusBarRegistry = instantiationService.getService(IStatusBarRegistry);
+export const installedExtensions = instantiationService.getService(IInstalledExtensions);
 export const themeRegistry = instantiationService.getService(IThemeRegistry);
 export const snippetsService = instantiationService.getService(ISnippetsService);
 export const snippetsRegistry = instantiationService.getService(ISnippetsRegistry);
